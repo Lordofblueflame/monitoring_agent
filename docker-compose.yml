@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:latest
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: testdb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  monitoring:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: monitoring_agent:latest
+    depends_on:
+      - postgres
+    environment:
+      PORT: "8080"
+      BIND_ADDR: "0.0.0.0"
+      TARGET_HOST: "postgres"
+      TARGET_PORT: "5432"
+      TARGET_TYPE: "postgres"
+      CHECK_INTERVAL: "10"
+      POSTGRES_USER: "user"
+      POSTGRES_DB: "testdb"
+      WAIT_TIMEOUT: "60"
+    command: >
+      sh -c '
+        echo "waiting for postgres...";
+        start=$$(date +%s);
+        timeout=$${WAIT_TIMEOUT:-60};
+        while ! pg_isready -h "$${TARGET_HOST}" -p "$${TARGET_PORT}" -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" >/dev/null 2>&1; do
+          now=$$(date +%s);
+          if [ $$((now - start)) -ge "$${timeout}" ]; then
+            echo "timeout waiting for postgres after $${timeout}s";
+            exit 1;
+          fi;
+          echo "postgres not ready, retrying...";
+          sleep 1;
+        done;
+        echo "postgres ready, starting app";
+        exec ./build/Monitoring_Agent/bin/Monitoring_Agent
+      '
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
