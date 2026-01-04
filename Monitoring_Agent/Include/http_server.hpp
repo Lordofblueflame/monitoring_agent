@@ -1,7 +1,6 @@
 ﻿#pragma once
 
 #include <thread>
-#include <atomic>
 #include <chrono>
 #include <string>
 
@@ -10,16 +9,20 @@
 
 #include "controllers/health_controller.hpp"
 #include "controllers/metrics_controller.hpp"
-#include <metrics.hpp>
+#include "metrics.hpp"
 
-#define DEFAULT_PORT 8080
-#define DEFAULT_BIND_ADDR "0.0.0.0"
-#define NONE_PORT 0
+namespace monitoring {
 
-void start_http_server(Metrics& metrics, int port, const std::string& bind_address = DEFAULT_BIND_ADDR) {
+// Prefer constexpr over macros for configuration defaults
+inline constexpr int DEFAULT_PORT = 8080;
+inline constexpr const char* DEFAULT_BIND_ADDR = "0.0.0.0";
+inline constexpr int NONE_PORT = 0;
+
+// Start_Http_Server: bind_address default is "0.0.0.0" which is required for containers.
+inline void Start_Http_Server(Metrics& metrics, int port, const std::string& bind_address = DEFAULT_BIND_ADDR) {
     httplib::Server server;
 
-    // register all routes 
+    // Register all routes
     controllers::register_health_routes(server, metrics);
     controllers::register_metrics_routes(server, metrics);
 
@@ -29,10 +32,11 @@ void start_http_server(Metrics& metrics, int port, const std::string& bind_addre
         if (server.listen(bind_address.c_str(), port)) {
             spdlog::info("Server stopped gracefully.");
             break;
-        }
-        else {
+        } else {
             spdlog::error("Failed to bind to {}:{}. Retrying in 5s...", bind_address, port);
             std::this_thread::sleep_for(std::chrono::seconds(5));
         }
     }
 }
+
+} // namespace monitoring

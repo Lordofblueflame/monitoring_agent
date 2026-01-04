@@ -23,20 +23,22 @@
 
 namespace monitoring {
 
-struct IServiceChecker {
-    virtual ~IServiceChecker() = default;
-    virtual bool check_once() = 0;
-    virtual std::string name() const = 0;
+// Interface for service checkers
+struct IService_Checker {
+    virtual ~IService_Checker() = default;
+    virtual bool Check_Once() = 0;
+    virtual std::string Name() const = 0;
 };
 
-class TcpChecker : public IServiceChecker {
+// TCP-based checker (resolves names and attempts connect)
+class Tcp_Checker : public IService_Checker {
 public:
-    TcpChecker(std::string host, int port)
+    Tcp_Checker(std::string host, int port)
         : host_(std::move(host)), port_(port) {}
 
-    bool check_once() override {
+    bool Check_Once() override {
         if (port_ <= NONE_PORT) {
-            spdlog::error("TcpChecker {} - no port configured (port==0). Provide port via env/args/config.", host_);
+            spdlog::error("Tcp_Checker {} - no port configured (port==0). Provide port via env/args/config.", host_);
             return false;
         }
 
@@ -47,8 +49,8 @@ public:
 
         addrinfo* res = nullptr;
         int gai = getaddrinfo(host_.c_str(), port_str.c_str(), &hints, &res);
-        if (gai != NULL) {
-            spdlog::error("TcpChecker {}:{} - getaddrinfo(): {}", host_, port_, gai == EAI_SYSTEM ? std::strerror(errno) : gai_strerror(gai));
+        if (gai != 0) {
+            spdlog::error("Tcp_Checker {}:{} - getaddrinfo(): {}", host_, port_, gai == EAI_SYSTEM ? std::strerror(errno) : gai_strerror(gai));
             return false;
         }
 
@@ -63,7 +65,7 @@ public:
             if (connect(sock, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) {
                 ::close(sock);
                 freeaddrinfo(res);
-                spdlog::info("TcpChecker {}:{} reachable", host_, port_);
+                spdlog::info("Tcp_Checker {}:{} reachable", host_, port_);
                 return true;
             } else {
                 last_errno = errno;
@@ -72,11 +74,11 @@ public:
         }
 
         freeaddrinfo(res);
-        spdlog::warn("TcpChecker {}:{} not reachable: {}", host_, port_, std::strerror(last_errno));
+        spdlog::warn("Tcp_Checker {}:{} not reachable: {}", host_, port_, std::strerror(last_errno));
         return false;
     }
 
-    std::string name() const override {
+    std::string Name() const override {
         return "tcp://" + host_ + ":" + std::to_string(port_);
     }
 
@@ -85,21 +87,23 @@ private:
     int port_;
 };
 
-class CheckerRunner {
+// Runner that periodically invokes a checker in a background thread.
+class Checker_Runner {
 public:
-    CheckerRunner(std::unique_ptr<IServiceChecker> checker,
-                  Metrics& metrics,
-                  int interval_seconds)
+    Checker_Runner(std::unique_ptr<IService_Checker> checker,
+                   Metrics& metrics,
+                   int interval_seconds)
         : checker_(std::move(checker)),
           metrics_(metrics),
           interval_seconds_(interval_seconds),
           running_(false) {}
 
-    ~CheckerRunner() {
-        stop();
+    ~Checker_Runner() {
+        Stop();
     }
 
-    void start() {
+    // Start background thread. Caller should hold shared_ptr to keep runner alive.
+    void Start() {
         bool expected = false;
         if (!running_.compare_exchange_strong(expected, true)) return;
 
@@ -107,12 +111,12 @@ public:
             while (running_.load()) {
                 bool ok = false;
                 try {
-                    ok = checker_->check_once();
+                    ok = checker_->Check_Once();
                 } catch (const std::exception& ex) {
-                    spdlog::error("Checker '{}' threw exception: {}", checker_->name(), ex.what());
+                    spdlog::error("Checker '{}' threw exception: {}", checker_->Name(), ex.what());
                     ok = false;
                 } catch (...) {
-                    spdlog::error("Checker '{}' threw unknown exception", checker_->name());
+                    spdlog::error("Checker '{}' threw unknown exception", checker_->Name());
                     ok = false;
                 }
 
@@ -127,10 +131,10 @@ public:
         });
     }
 
-    void stop() {
+    // Stop and join thread
+    void Stop() {
         bool expected = true;
         if (!running_.compare_exchange_strong(expected, false)) {
-            // not running
             return;
         }
         cv_.notify_all();
@@ -138,7 +142,7 @@ public:
     }
 
 private:
-    std::unique_ptr<IServiceChecker> checker_;
+    std::unique_ptr<IService_Checker> checker_;
     Metrics& metrics_;
     int interval_seconds_;
     std::atomic<bool> running_;
@@ -147,43 +151,21 @@ private:
     std::condition_variable cv_;
 };
 
-inline std::unique_ptr<IServiceChecker> make_checker(const std::string& type,
-                                                     const std::string& host,
-                                                     int port = NONE_PORT) {
-    if (type == "tcp") {
-        return std::make_unique<TcpChecker>(host, port);
-    }
-    if (type == "postgres" || type == "postgresql" || type == "pg") {
-        spdlog::info("make_checker: 'postgres' requested. Expected port is 5432 (documentation only). "
-                     "Provide explicit port to avoid relying on defaults.");
-        return std::make_unique<TcpChecker>(host, port);
-    }
-    if (type == "mysql") {
-        spdlog::info("make_checker: 'mysql' requested. Expected port is 3306 (documentation only). "
-                     "Provide explicit port to avoid relying on defaults.");
-        return std::make_unique<TcpChecker>(host, port);
-    }
-
-    spdlog::warn("make_checker: unknown type '{}', creating generic tcp checker. Provide explicit port.", type);
-    return std::make_unique<TcpChecker>(host, port);
-}
-
-inline std::shared_ptr<CheckerRunner> start_checker_detached(const std::string& type,
-                                                            Metrics& metrics,
-                                                            const std::string& host,
-                                                            int port = NONE_PORT,
-                                                            int interval_seconds = 10) {
-    auto checker = make_checker(type, host, port);
-    auto runner = std::make_shared<CheckerRunner>(std::move(checker), metrics, interval_seconds);
-    runner->start();
+// Start checker and detach (now accepts a constructed checker)
+inline std::shared_ptr<Checker_Runner> Start_Checker_Detached(std::unique_ptr<IService_Checker> checker,
+                                                              Metrics& metrics,
+                                                              int interval_seconds = 10) {
+    auto runner = std::make_shared<Checker_Runner>(std::move(checker), metrics, interval_seconds);
+    runner->Start();
     return runner;
 }
 
-inline void start_service_checker(Metrics& metrics,
-    const std::string& host,
-    int port,
-    const std::string& endpoint = "/health",
-    int interval_seconds = 10) {
+// Lightweight HTTP wrapper for legacy checks (kept for backward compatibility)
+inline void Start_Service_Checker(Metrics& metrics,
+                                  const std::string& host,
+                                  int port,
+                                  const std::string& endpoint = "/health",
+                                  int interval_seconds = 10) {
     std::thread([host, port, endpoint, interval_seconds, &metrics]() {
         httplib::Client client(host.c_str(), port);
 
@@ -192,13 +174,11 @@ inline void start_service_checker(Metrics& metrics,
                 if (res->status == 200) {
                     metrics.successful_service_checks++;
                     spdlog::info("Service {}:{} is UP", host, port);
-                }
-                else {
+                } else {
                     metrics.failed_service_checks++;
                     spdlog::warn("Service {}:{} returned {}", host, port, res->status);
                 }
-            }
-            else {
+            } else {
                 metrics.failed_service_checks++;
                 spdlog::error("Failed to connect to service {}:{}", host, port);
             }
@@ -206,13 +186,6 @@ inline void start_service_checker(Metrics& metrics,
             std::this_thread::sleep_for(std::chrono::seconds(interval_seconds));
         }
     }).detach();
-}
-
-inline void start_postgres_checker(Metrics& metrics,
-                                   const std::string& host,
-                                   int port = NONE_PORT,
-                                   int interval_seconds = 10) {
-    (void)start_checker_detached("postgres", metrics, host, port, interval_seconds);
 }
 
 } // namespace monitoring
